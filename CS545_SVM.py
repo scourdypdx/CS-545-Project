@@ -50,13 +50,11 @@ X_train_scaled = scaler.fit_transform(X_train) # Transform the split
 X_val_scaled = scaler.transform(X_val) # Transform the split
 X_test_scaled = scaler.transform(X_test) # Transform the split
 
-'''
 # Verify the split sizes and fraud counts
 print("\nSplit Verification")
 print(f"Train: {X_train_scaled.shape[0]} rows | Frauds: {y_train.sum()} ({y_train.mean()*100:.4f}%)")
 print(f"Val:   {X_val_scaled.shape[0]} rows | Frauds: {y_val.sum()} ({y_val.mean()*100:.4f}%)")
 print(f"Test:  {X_test_scaled.shape[0]} rows | Frauds: {y_test.sum()} ({y_test.mean()*100:.4f}%)")
-'''
 
 # Tuning and training the basline linear SVM with balanced class weights
 print("\nTuning LinearSVC across C...")
@@ -86,7 +84,6 @@ best_lin_thresh = thresh_l[np.argmax(f1_l)]
 
 print(f"\nBest LinearSVC: C = {best_lin_C} (Val PR-AUC = {best_lin_pr:.4f}, Optimal Threshold = {best_lin_thresh:.4f})")
 
-'''
 # Evaluataion of the Validation set
 print("\nBaseline Linear SVC (Validation Set)")
 print("Confusion Matrix:\n", confusion_matrix(y_val, val_preds))
@@ -94,7 +91,6 @@ print("\nClassification Report:")
 print(classification_report(y_val, val_preds, digits=4))
 print(f"PR-AUC (Average Precision): {average_precision_score(y_val, val_scores):.4f}")
 print(f"ROC-AUC:                    {roc_auc_score(y_val, val_scores):.4f}")
-'''
 
 # Fast, stratified/undersampled training subset for hyperparameter search
 rng = np.random.default_rng(42)
@@ -143,6 +139,9 @@ print(f"\nTraining final RBF-SVM (C={best_C}, gamma={best_gamma}) on full traini
 final_rbf = SVC(kernel="rbf", C=best_C, gamma=best_gamma, class_weight="balanced", cache_size=1000, random_state=42)
 final_rbf.fit(X_train_scaled, y_train)
 
+# Number of support vectors per class for the final RBF-SVM
+print("Support vectors per class:", final_rbf.n_support_)
+
 # Get continous decisison scores on the Validation set
 val_scores = final_rbf.decision_function(X_val_scaled)
 val_default_preds = (val_scores >= 0.0).astype(int)
@@ -174,7 +173,8 @@ test_preds_rbf_default = (test_scores_rbf >= 0.0).astype(int)
 test_preds_rbf_tuned = (test_scores_rbf >= best_threshold).astype(int)
 
 print("=" * 50)
-print("FINAL TEST SET EVALUATION (42,722 transactions, 74 frauds)")
+# Header uses the real test set size and fraud count
+print(f"FINAL TEST SET EVALUATION ({len(y_test)} transactions, {y_test.sum()} frauds)")
 print("=" * 50)
 
 print(f"\n1.) Baseline LinearSVC (C = {best_lin_C}, Default Threshold = 0.0):")
@@ -195,7 +195,42 @@ print(f"\n4.) Full RBF SVM (C = {best_C}, gamma = {best_gamma}, Validation-Tuned
 print("Confusion Matrix:\n", confusion_matrix(y_test, test_preds_rbf_tuned))
 print(classification_report(y_test, test_preds_rbf_tuned, digits=4))
 
-# 2. Generate side by side Precision Recall & ROC Curves
+# Bootstrap 95% confidence intervals for the test set PR-AUC
+boot_rng = np.random.default_rng(0)
+
+def boot_pr_auc_ci(y_true, scores, n=500):
+    y_arr = y_true.values
+    vals = []
+    for _ in range(n):
+        idx = boot_rng.integers(0, len(y_arr), len(y_arr))
+        if y_arr[idx].sum() == 0:
+            continue
+        vals.append(average_precision_score(y_arr[idx], scores[idx]))
+    return np.percentile(vals, [2.5, 97.5])
+
+lin_lo, lin_hi = boot_pr_auc_ci(y_test, test_scores_linear)
+rbf_lo, rbf_hi = boot_pr_auc_ci(y_test, test_scores_rbf)
+print("\nBootstrap 95% CI for Test PR-AUC")
+print(f"LinearSVC: [{lin_lo:.4f}, {lin_hi:.4f}]")
+print(f"RBF-SVM:   [{rbf_lo:.4f}, {rbf_hi:.4f}]")
+
+# Cost based comparison using the Amount column
+amount = X_test["Amount"].values
+y_arr = y_test.values
+
+def fraud_cost(preds, review_cost=1.0):
+    missed = amount[(y_arr == 1) & (preds == 0)].sum()
+    false_alarms = ((y_arr == 0) & (preds == 1)).sum() * review_cost
+    return missed + false_alarms
+
+print("\nCost Comparison on Test Set")
+print("Cost, no model (flag nothing):", amount[y_arr == 1].sum())
+print("Cost, Linear default:", fraud_cost(test_preds_linear))
+print("Cost, Linear tuned:", fraud_cost(test_preds_linear_tuned))
+print("Cost, RBF default:", fraud_cost(test_preds_rbf_default))
+print("Cost, RBF tuned:", fraud_cost(test_preds_rbf_tuned))
+
+# Generate side by side Precision Recall & ROC Curves
 fig, axes = plt.subplots(1, 2, figsize=(13, 5))
 
 # Left Panel - Precision Recall Curve
@@ -232,7 +267,7 @@ plt.tight_layout()
 plt.savefig("svm_fraud_test_curves.png", dpi=200)
 plt.show()
 
-# 3. Generate 2x2 Confusion Matrices comparing Default vs Validation-Tuned Thresholds
+# Generate 2x2 Confusion Matrices comparing Default vs Validation-Tuned Thresholds
 fig, axes = plt.subplots(2, 2, figsize=(10, 8))
 configs = [
     (f"LinearSVC C={best_lin_C} (Default t=0)", test_preds_linear),
